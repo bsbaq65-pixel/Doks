@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no">
+<title>Фонарик</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;font-family:'Courier New',monospace;touch-action:none;-webkit-user-select:none;user-select:none;transition:background 0.1s;}
+  #screen{position:fixed;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none;}
+  #icon{font-size:100px;transition:all 0.15s;}
+  #label{font-size:24px;margin-top:16px;letter-spacing:3px;transition:color 0.15s;}
+  #codeBox{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.97);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;z-index:20;}
+  #codeBox h2{color:#0f0;font-size:16px;letter-spacing:3px;margin:0;}
+  #codeBox p{color:#888;font-size:12px;margin:0;text-align:center;line-height:1.7;}
+  #codeDisplay{font-size:52px;font-weight:bold;letter-spacing:10px;color:#ff0;text-shadow:0 0 20px #ff0;background:rgba(0,0,0,0.5);border:2px solid #ff0;padding:16px 32px;}
+  #codeBox .note{color:#444;font-size:10px;margin-top:4px;}
+  #wsStatus{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);font-size:12px;color:#444;text-align:center;pointer-events:none;}
+  video{position:absolute;width:1px;height:1px;opacity:0;}
+</style>
+</head>
+<body>
+<video id="video" autoplay playsinline muted></video>
+
+<!-- Экран с кодом -->
+<div id="codeBox">
+  <h2>📱 ФОНАРИК</h2>
+  <p>Введи этот код в <b style="color:#0f0">controller.html</b><br>на другом телефоне:</p>
+  <div id="codeDisplay">----</div>
+  <p class="note">⟳ Ожидание подключения...</p>
+</div>
+
+<!-- Экран фонарика -->
+<div id="screen" style="display:none">
+  <div id="icon">🌑</div>
+  <div id="label" style="color:#333">ВЫКЛ</div>
+</div>
+
+<div id="wsStatus"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.2/dist/peerjs.min.js"></script>
+<script>
+const video   =document.getElementById('video');
+const codeBox =document.getElementById('codeBox');
+const screen  =document.getElementById('screen');
+const codeDisp=document.getElementById('codeDisplay');
+const icon    =document.getElementById('icon');
+const label   =document.getElementById('label');
+const wsStatus=document.getElementById('wsStatus');
+
+let torchTrack=null,blinkInterval=null,torchOn=false;
+
+// ─── Torch ───────────────────────────────
+async function initTorch(){
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    video.srcObject=s;
+    torchTrack=s.getVideoTracks()[0];
+    wsStatus.textContent='✅ Камера готова';
+  }catch(e){
+    wsStatus.textContent='⚠️ Камера недоступна — используется экран';
+  }
+}
+
+async function setTorch(on){
+  stopBlink();torchOn=on;
+  if(on){
+    icon.textContent='💡';label.textContent='ВКЛЮЧЁН';label.style.color='#ffcc00';
+    document.body.style.background='#0a0a0a';
+  } else {
+    icon.textContent='🌑';label.textContent='ВЫКЛЮЧЕН';label.style.color='#333';
+    document.body.style.background='#000';
+  }
+  if(torchTrack){
+    try{await torchTrack.applyConstraints({advanced:[{torch:on}]});}
+    catch(e){
+      // Если torch не работает — белый экран
+      document.body.style.background=on?'#ffffff':'#000000';
+      icon.style.filter=on?'drop-shadow(0 0 40px yellow)':'none';
+    }
+  } else {
+    document.body.style.background=on?'#ffffff':'#000000';
+  }
+}
+
+function startBlink(){
+  stopBlink();let s=false;
+  blinkInterval=setInterval(()=>{s=!s;setTorch(s);},400);
+}
+function stopBlink(){if(blinkInterval){clearInterval(blinkInterval);blinkInterval=null;}}
+
+// ─── PeerJS ──────────────────────────────
+function makeId(){
+  const c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return 'FL'+[...Array(4)].map(()=>c[Math.floor(Math.random()*c.length)]).join('');
+}
+
+function initPeer(){
+  const myId=makeId();
+  const shortCode=myId.replace('FL','');
+
+  const peer=new Peer(myId,{host:'0.peerjs.com',port:443,secure:true,config:{iceServers:[{urls:'stun:stun.l.google.com:19302'}]}});
+
+  peer.on('open',id=>{
+    codeDisp.textContent=shortCode;
+    wsStatus.textContent='📡 Жду подключения | Код: '+shortCode;
+    wsStatus.style.color='#ff0';
+  });
+
+  peer.on('connection',conn=>{
+    wsStatus.textContent='✅ Подключено!';
+    wsStatus.style.color='#0f0';
+    codeBox.style.display='none';
+    screen.style.display='flex';
+
+    conn.on('data',data=>{
+      if(data?.type==='flashlight'){
+        wsStatus.textContent='📥 '+data.cmd;
+        if(data.cmd==='on')       setTorch(true);
+        else if(data.cmd==='off') setTorch(false);
+        else if(data.cmd==='blink') startBlink();
+      }
+    });
+
+    conn.on('close',()=>{
+      wsStatus.textContent='❌ Соединение потеряно';
+      wsStatus.style.color='#f00';
+      setTorch(false);
+    });
+  });
+
+  peer.on('error',e=>{
+    wsStatus.textContent='⚠️ '+e.type+' — переподключение...';
+    wsStatus.style.color='#f80';
+    setTimeout(initPeer,4000);
+  });
+}
+
+// Тап по экрану = ручное переключение
+document.addEventListener('touchstart',e=>{
+  if(codeBox.style.display!=='none')return;
+  if(e.touches.length===1)setTorch(!torchOn);
+  if(e.touches.length===2)startBlink();
+},{passive:true});
+
+initTorch();
+initPeer();
+</script>
+</body>
+</html>
